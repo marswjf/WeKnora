@@ -261,10 +261,10 @@ func (s *wikiIngestService) classifyChunkCitations(
 	chunks []*types.Chunk,
 	lang string,
 	batchCtx *WikiBatchContext,
-) (map[string][]string, []newSlugFromCitation, int) {
+) (map[string][]string, []newSlugFromCitation, int, error) {
 	batches := splitChunksIntoCitationBatches(chunks)
 	if len(batches) == 0 || strings.TrimSpace(candidatesXML) == "" {
-		return map[string][]string{}, nil, 0
+		return map[string][]string{}, nil, 0, nil
 	}
 
 	// Merge state. Using sets keyed by (slug, chunkID) to dedup across
@@ -273,13 +273,17 @@ func (s *wikiIngestService) classifyChunkCitations(
 	citationSet := make(map[string]map[string]bool) // slug → set of real chunk IDs
 	var newSlugsAll []newSlugFromCitation
 
-	eg, ectx := errgroup.WithContext(ctx)
+	var eg errgroup.Group // finish peers so their successful checkpoints survive
+	ectx := ctx
 	eg.SetLimit(maxCitationBatchConcurrency)
 
 	for bi := range batches {
 		batch := batches[bi]
 		batchIdx := bi
 		eg.Go(func() error {
+			if err := ectx.Err(); err != nil {
+				return err
+			}
 			chunksXML := renderChunksXML(batch)
 			raw, err := s.generateWithTemplate(ectx, chatModel, agent.WikiChunkCitationPrompt, map[string]string{
 				"CandidateSlugs": candidatesXML,
@@ -288,14 +292,14 @@ func (s *wikiIngestService) classifyChunkCitations(
 			})
 			if err != nil {
 				logger.Warnf(ectx, "wiki ingest: citation batch %d failed: %v", batchIdx, err)
-				return nil // don't abort peer batches
+				return fmt.Errorf("citation batch %d: %w", batchIdx, err)
 			}
 			raw = cleanLLMJSON(raw)
 
 			var parsed citationBatchResult
 			if jerr := json.Unmarshal([]byte(raw), &parsed); jerr != nil {
 				logger.Warnf(ectx, "wiki ingest: citation batch %d parse failed: %v\nRaw: %s", batchIdx, jerr, raw)
-				return nil
+				return fmt.Errorf("citation batch %d invalid JSON: %w", batchIdx, jerr)
 			}
 
 			// Translate handles → real chunk UUIDs; drop unknown handles.
@@ -337,7 +341,7 @@ func (s *wikiIngestService) classifyChunkCitations(
 			return nil
 		})
 	}
-	_ = eg.Wait()
+	batchErr := eg.Wait()
 
 	// Build a stable chunk-order so the final citations come out in document order.
 	chunkOrder := make(map[string]int, len(chunks))
@@ -357,7 +361,7 @@ func (s *wikiIngestService) classifyChunkCitations(
 		out[slug] = ids
 	}
 
-	return out, newSlugsAll, len(batches)
+	return out, newSlugsAll, len(batches), batchErr
 }
 
 // resolveCitedChunks loads the content of every chunk referenced by the

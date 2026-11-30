@@ -248,6 +248,9 @@ func (s *wikiPageService) UpdatePage(ctx context.Context, page *types.WikiPage) 
 	existing.Aliases = append(types.StringArray(nil), page.Aliases...)
 	existing.SourceRefs = page.SourceRefs
 	existing.ChunkRefs = page.ChunkRefs
+	if contentChanged && types.WikiEditSourceFromContext(ctx) != types.WikiEditSourcePipeline {
+		clearWikiContributionReceipts(page)
+	}
 	existing.PageMetadata = page.PageMetadata
 	existing.ParentSlug = page.ParentSlug
 	existing.FolderID = page.FolderID

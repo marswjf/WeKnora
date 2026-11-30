@@ -18,6 +18,40 @@ type taskPendingOpsRepository struct {
 	db *gorm.DB
 }
 
+func (r *taskPendingOpsRepository) SnapshotClaimTimes(ctx context.Context, ids []int64) (map[int64]time.Time, error) {
+	var rows []types.TaskPendingOp
+	if err := r.db.WithContext(ctx).Select("id,claimed_at").Where("id IN ? AND claimed_at IS NOT NULL", ids).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	if len(rows) != len(ids) {
+		return nil, fmt.Errorf("Wiki claim snapshot missing rows: %d/%d", len(rows), len(ids))
+	}
+	stamps := map[int64]time.Time{}
+	for _, row := range rows {
+		stamps[row.ID] = *row.ClaimedAt
+	}
+	return stamps, nil
+}
+
+func (r *taskPendingOpsRepository) RenewClaimTimes(ctx context.Context, expected map[int64]time.Time) (map[int64]time.Time, error) {
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	next := map[int64]time.Time{}
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		for id, stamp := range expected {
+			result := tx.Model(&types.TaskPendingOp{}).Where("id = ? AND claimed_at = ?", id, stamp).UpdateColumn("claimed_at", now)
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected != 1 {
+				return fmt.Errorf("Wiki claim ownership changed: id=%d", id)
+			}
+			next[id] = now
+		}
+		return nil
+	})
+	return next, err
+}
+
 // NewTaskPendingOpsRepository constructs a GORM-backed implementation.
 func NewTaskPendingOpsRepository(db *gorm.DB) interfaces.TaskPendingOpsRepository {
 	return &taskPendingOpsRepository{db: db}

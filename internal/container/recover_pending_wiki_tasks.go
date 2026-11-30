@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"time"
 
 	"github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/logger"
@@ -93,17 +92,7 @@ func recoverPendingWikiTasks(db *gorm.DB, task interfaces.TaskEnqueuer) {
 			logger.Warnf(ctx, "[WikiRecovery] marshal trigger for KB %s failed: %v", scope.ScopeID, err)
 			continue
 		}
-		opts := []asynq.Option{
-			asynq.Queue(types.QueueWiki),
-			asynq.MaxRetry(10), // keep aligned with the wiki ingest retry policy
-			asynq.Timeout(60 * time.Minute),
-		}
-		if scope.TaskType == types.TypeWikiFinalize {
-			opts[2] = asynq.Timeout(30 * time.Minute)
-			// Match scheduleFinalize so simultaneous replica startups collapse
-			// into the same per-KB finalize trigger.
-			opts = append(opts, asynq.TaskID("wiki-finalize-"+scope.ScopeID))
-		}
+		opts := pendingWikiRecoveryOptions(scope)
 		trigger := asynq.NewTask(scope.TaskType, payload, opts...)
 		if _, err := task.Enqueue(trigger); err != nil {
 			if errors.Is(err, asynq.ErrTaskIDConflict) || errors.Is(err, asynq.ErrDuplicateTask) {
@@ -119,4 +108,17 @@ func recoverPendingWikiTasks(db *gorm.DB, task interfaces.TaskEnqueuer) {
 	if recovered > 0 {
 		logger.Infof(ctx, "[WikiRecovery] recreated %d trigger(s) from durable pending queues", recovered)
 	}
+}
+
+func pendingWikiRecoveryOptions(scope pendingWikiScope) []asynq.Option {
+	opts := []asynq.Option{
+		asynq.Queue(types.QueueWiki),
+		asynq.MaxRetry(10),
+		asynq.Timeout(service.WikiIngestTaskTimeout),
+	}
+	if scope.TaskType == types.TypeWikiFinalize {
+		opts[2] = asynq.Timeout(service.WikiFinalizeTaskTimeout)
+		opts = append(opts, asynq.TaskID("wiki-finalize-"+scope.ScopeID))
+	}
+	return opts
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -208,6 +209,7 @@ func (e *Extractor) Extract(ctx context.Context, content string) (*types.GraphDa
 			err = fmt.Errorf("graph extraction stopped before JSON (finish_reason=%q): %v",
 				chatResponse.FinishReason, err)
 		}
+		recordGraphJSONFailure(ctx, chatResponse.Content, err)
 		logger.Errorf(ctx, "failed to parse graph: %v", err)
 		return nil, err
 	}
@@ -417,7 +419,7 @@ func (f *Formater) parseOutput(ctx context.Context, text string) ([]map[string]i
 		if !strings.ContainsAny(text, "{[") {
 			return nil, fmt.Errorf("%w: %s", ErrModelDeclined, previewDeclinedText(content))
 		}
-		return nil, fmt.Errorf("failed to parse %s content: %s", strings.ToUpper(string(f.formatType)), err.Error())
+		return nil, fmt.Errorf("failed to parse %s content: %w", strings.ToUpper(string(f.formatType)), err)
 	}
 	if parsed == nil {
 		return nil, fmt.Errorf("content must be a list of extractions or a dict")
@@ -441,6 +443,35 @@ func (f *Formater) parseOutput(ctx context.Context, text string) ([]map[string]i
 		}
 	}
 	return itemsList, nil
+}
+
+// Opt-in evidence on the persistent volume, independent of verbose request
+// logging. Keep the exact model text and byte offset; never repair facts.
+func recordGraphJSONFailure(ctx context.Context, raw string, parseErr error) {
+	root := os.Getenv("WEKNORA_JSON_FAILURE_DIR")
+	if root == "" {
+		return
+	}
+	var syntax *json.SyntaxError
+	offset := int64(0)
+	if errors.As(parseErr, &syntax) {
+		offset = syntax.Offset
+	}
+	if err := os.MkdirAll(root, 0700); err != nil {
+		logger.Warnf(ctx, "graph JSON evidence mkdir: %v", err)
+		return
+	}
+	file, err := os.CreateTemp(root, "graph-*.json")
+	if err != nil {
+		logger.Warnf(ctx, "graph JSON evidence write: %v", err)
+		return
+	}
+	defer file.Close()
+	if err = json.NewEncoder(file).Encode(map[string]any{"raw": raw, "error": parseErr.Error(), "syntax_offset": offset}); err != nil {
+		logger.Warnf(ctx, "graph JSON evidence write: %v", err)
+		return
+	}
+	logger.Warnf(ctx, "graph JSON failure evidence: %s (byte offset %d)", filepath.Base(file.Name()), offset)
 }
 
 func (f *Formater) ParseGraph(ctx context.Context, text string) (*types.GraphData, error) {

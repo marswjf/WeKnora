@@ -117,7 +117,7 @@ func NewChunkExtractTask(
 		return false, err
 	}
 	task := asynq.NewTask(types.TypeChunkExtract, payload,
-		asynq.Queue(types.QueueGraph), asynq.MaxRetry(3), asynq.Timeout(30*time.Minute))
+		asynq.Queue(types.QueueGraph), asynq.MaxRetry(5), asynq.Timeout(2*time.Hour))
 	info, err := client.Enqueue(task)
 	if err != nil {
 		logger.Errorf(ctx, "failed to enqueue task: %v", err)
